@@ -78,7 +78,7 @@
       transition: box-shadow 0.25s ease;
     }
 
-    /* Realistic Physical Book Page-Curl / Flip Mode (v3.4) */
+    /* Realistic Physical Book Page-Curl / Flip Mode (v3.5) */
     body.book-flip-mode #pages-container {
       position: relative;
       display: flex;
@@ -226,11 +226,23 @@
     }
 
     body.immersive-fullscreen #fs-floating-bar {
-      display: flex !important;
+      display: none !important;
     }
 
     body.immersive-fullscreen #floating-zoom-pill {
       display: none !important;
+    }
+
+    /* Hide bottom-left Voice FAB so book pages stay 100% clean; Voice AI lives inside 4-Tap bar */
+    #btn-live-talk-fab {
+      display: none !important;
+    }
+
+    #btn-quad-exit-fs {
+      display: none;
+    }
+    body.immersive-fullscreen #btn-quad-exit-fs {
+      display: inline-flex;
     }
 
     /* Custom thin scrollbars */
@@ -1414,14 +1426,22 @@
   <!-- Quad-Tap (4-Tap) Freehand Finger Drawing Overlay (No pencil UI — touch anywhere to draw!) -->
   <canvas id="quad-draw-canvas" class="hidden fixed inset-0 z-[72] w-full h-full touch-none cursor-crosshair"></canvas>
 
-  <!-- Minimal Floating Eraser Pill in Top-Right Corner (shown ONLY when 4-Tap drawing is active) -->
+  <!-- Minimal Floating 4-Tap Pill in Top-Right Corner (Drawing + Gemini Voice AI + Fullscreen Exit) -->
   <div id="quad-eraser-pill" class="hidden fixed top-14 right-3 z-[88] items-center gap-1.5 px-2 py-1.5 rounded-2xl bg-slate-900/92 backdrop-blur-md text-white shadow-2xl border border-white/20">
+    <button id="btn-quad-voice" type="button" title="Talk to Gemini AI" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-indigo-500 to-blue-600 hover:from-indigo-400 hover:to-blue-500 text-xs font-semibold text-white shadow-md transition">
+      <i data-lucide="headphones" class="w-4 h-4"></i>
+      <span>Gemini Voice</span>
+    </button>
     <button id="btn-quad-eraser" type="button" title="Toggle Eraser" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-semibold transition">
       <i data-lucide="eraser" class="w-4 h-4"></i>
       <span id="label-quad-eraser">Eraser</span>
     </button>
     <button id="btn-quad-clear" type="button" title="Clear Drawing" class="p-1.5 rounded-xl bg-white/10 hover:bg-rose-500/80 text-slate-200 hover:text-white transition">
       <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+    </button>
+    <button id="btn-quad-exit-fs" type="button" title="Exit Fullscreen" class="items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/85 hover:bg-rose-500 text-xs font-semibold text-white transition">
+      <i data-lucide="minimize-2" class="w-3.5 h-3.5"></i>
+      <span>Exit FS</span>
     </button>
     <button id="btn-quad-back" type="button" title="Exit Drawing" class="bw-back-pill" style="background:rgba(255,255,255,0.16);border-color:rgba(255,255,255,0.3);color:#fff;">
       <span>&#8592; Back</span>
@@ -3345,7 +3365,7 @@
       }
 
       // ============================================================
-      // REALISTIC PHYSICAL BOOK PAGE-CURL / FOLD ENGINE (v3.4)
+      // REALISTIC PHYSICAL BOOK PAGE-CURL / FOLD ENGINE (v3.5 — True Corner/Edge Grab-Point Physics)
       // ============================================================
       (function initBookPageCurlEngine() {
         let overlay = null;
@@ -3361,12 +3381,14 @@
         let fromPage = 1;
         let toPage = 2;
         let progress = 0; // 0 -> 1
+        let grabYRatio = 0.5; // 0 = top edge, 0.5 = middle, 1 = bottom edge
         let animRafId = 0;
         let drawRafId = 0;
         let activeTopWrapper = null;
         let activeUnderWrapper = null;
         let pageW = 0;
         let pageH = 0;
+        let pageTopViewport = 0;
         let curlDpr = 1;
 
         let startX = 0;
@@ -3431,7 +3453,7 @@
           return w;
         }
 
-        function setupFlipStage(dir, srcNum, dstNum) {
+        function setupFlipStage(dir, srcNum, dstNum, initGrabRatio) {
           const srcW = getWrapper(srcNum);
           const dstW = getWrapper(dstNum);
           if (!srcW || !dstW) return false;
@@ -3443,17 +3465,17 @@
           fromPage = srcNum;
           toPage = dstNum;
           isFlipping = true;
+          grabYRatio = Math.max(0.02, Math.min(0.98, typeof initGrabRatio === 'number' ? initGrabRatio : 0.65));
 
-          // Keep the anchor page visible in flow so container dimensions never jump
           syncBookPages(srcNum);
 
           const leftPx = srcW.offsetLeft;
           const topPx = srcW.offsetTop;
+          const srcRect = srcW.getBoundingClientRect();
+          pageTopViewport = srcRect.top;
           pageW = Math.max(1, srcW.offsetWidth);
           pageH = Math.max(1, srcW.offsetHeight);
 
-          // In 'next': srcPage curls away on top, dstPage sits underneath on the right
-          // In 'prev': dstPage unfolds from left on top, srcPage sits underneath on the right
           if (dir === 'next') {
             activeTopWrapper = srcW;
             activeUnderWrapper = dstW;
@@ -3491,18 +3513,52 @@
         function drawCurlFrame(p) {
           if (!isFlipping || !curlCanvas || !shadeCanvas) return;
           const clampedP = Math.max(0.001, Math.min(0.999, p));
-          // Fold line xF in CSS pixels:
-          // For 'next' (R->L): moves from pageW -> 0 as p goes 0 -> 1
-          // For 'prev' (L->R): moves from 0 -> pageW as p goes 0 -> 1
-          const xF = flipDir === 'next' ? pageW * (1 - clampedP) : pageW * clampedP;
-          const sinCurve = Math.pow(Math.sin(Math.PI * clampedP), 0.68);
-          const curlRadius = Math.min(pageW * 0.145, 76) * sinCurve;
-          const curveStart = Math.max(0, xF - curlRadius);
+          const bands = 32;
+          const bandH = pageH / bands;
 
-          // Width of the peeled-over back-of-page flap resting to the left of xF
-          const peeledDist = pageW - xF;
-          const flapWidth = Math.min(xF, Math.max(0, peeledDist * 0.78), pageW * 0.36 * (0.45 + 0.55 * sinCurve) + curlRadius * 1.15);
-          const xTip = Math.max(0, xF - flapWidth);
+          // Physical paper-stiffness lag curve based on vertical grab position (grabYRatio in [0..1]):
+          // - Grab top (0.05): top leads immediately, bottom lags far behind (diagonal fold!)
+          // - Grab bottom (0.95): bottom leads immediately, top lags far behind (reverse diagonal!)
+          // - Grab middle (0.50): middle leads gently, both top & bottom curve slightly behind!
+          // - Grab upper-mid (0.25): top lags slightly, bottom lags much more!
+          const lagEnvelope = Math.pow(Math.sin(Math.PI * clampedP), 0.72);
+          const lagStrength = lagEnvelope * 0.48;
+          const leadBoost = lagEnvelope * 0.14;
+
+          const ys = new Float32Array(bands + 1);
+          const xFs = new Float32Array(bands + 1);
+          const cStarts = new Float32Array(bands + 1);
+          const cRads = new Float32Array(bands + 1);
+          const xTips = new Float32Array(bands + 1);
+          const sWidths = new Float32Array(bands + 1);
+
+          for (let i = 0; i <= bands; i++) {
+            const v = i / bands;
+            ys[i] = v * pageH;
+            const dist = Math.abs(v - grabYRatio);
+            const rowLag = lagStrength * (0.60 * dist + 0.40 * dist * dist);
+            const rowP = Math.max(0.001, Math.min(0.999, clampedP - rowLag + leadBoost));
+
+            const xF = flipDir === 'next' ? pageW * (1 - rowP) : pageW * rowP;
+            const sinC = Math.pow(Math.sin(Math.PI * rowP), 0.68);
+            const rad = Math.min(pageW * 0.145, 76) * sinC;
+            const cStart = Math.max(0, xF - rad);
+
+            const peeledDist = pageW - xF;
+            const flapW = Math.min(
+              xF,
+              Math.max(0, peeledDist * 0.80),
+              pageW * 0.36 * (0.45 + 0.55 * sinC) + rad * 1.15
+            );
+            const xTip = Math.max(0, xF - flapW);
+            const shW = Math.min(pageW - xF, 20 + rad * 1.55);
+
+            xFs[i] = xF;
+            cStarts[i] = cStart;
+            cRads[i] = rad;
+            xTips[i] = xTip;
+            sWidths[i] = shW;
+          }
 
           const cCtx = curlCanvas.getContext('2d');
           const sCtx = shadeCanvas.getContext('2d');
@@ -3511,143 +3567,222 @@
           cCtx.clearRect(0, 0, pageW, pageH);
           sCtx.clearRect(0, 0, pageW, pageH);
 
-          // Clip reading-mode tint strictly to the curling page region [0 .. xF]
+          // Exact curved polygonal clip for reading-mode tint so it follows the diagonal/bowed fold!
           if (tintLayer) {
-            const rightClip = Math.max(0, pageW - xF);
-            tintLayer.style.clipPath = `inset(0 ${rightClip.toFixed(1)}px 0 0)`;
+            const pts = ['0% 0%'];
+            for (let i = 0; i <= bands; i += 2) {
+              const px = ((xFs[i] / pageW) * 100).toFixed(2);
+              const py = ((ys[i] / pageH) * 100).toFixed(2);
+              pts.push(`${px}% ${py}%`);
+            }
+            pts.push('0% 100%');
+            tintLayer.style.clipPath = `polygon(${pts.join(',')})`;
           }
 
           const srcCanvas = activeTopWrapper ? activeTopWrapper.querySelector('canvas.pdf-page-canvas') : null;
           const hasSrc = !!(srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0);
           const sxScale = hasSrc ? (srcCanvas.width / pageW) : 1;
+          const syScale = hasSrc ? (srcCanvas.height / pageH) : 1;
 
-          // 1. Flat left portion of the turning page [0 .. curveStart]
-          if (curveStart > 0.5) {
-            if (hasSrc) {
-              cCtx.drawImage(
-                srcCanvas,
-                0, 0, curveStart * sxScale, srcCanvas.height,
-                0, 0, curveStart, pageH
-              );
-            } else {
-              cCtx.fillStyle = '#ffffff';
-              cCtx.fillRect(0, 0, curveStart, pageH);
-            }
-          }
+          // 1. Flat left portion + curved bent front paper per horizontal band (follows exact non-parallel curve!)
+          // Clip front page strictly to the smooth polygon [0 .. xF(y)] so no stair-stepping occurs!
+          cCtx.save();
+          cCtx.beginPath();
+          cCtx.moveTo(0, 0);
+          for (let i = 0; i <= bands; i++) cCtx.lineTo(xFs[i], ys[i]);
+          cCtx.lineTo(0, pageH);
+          cCtx.closePath();
+          cCtx.clip();
 
-          // 2. Curved / bent front paper zone [curveStart .. xF] — text realistically compresses & bends into the fold!
-          if (curlRadius > 0.8 && xF > curveStart + 0.5) {
-            const slices = 22;
-            const arcSpan = Math.min(pageW - curveStart, curlRadius * (Math.PI * 0.5));
-            for (let i = 0; i < slices; i++) {
-              const t0 = i / slices;
-              const t1 = (i + 1) / slices;
-              const th0 = t0 * (Math.PI * 0.5);
-              const th1 = t1 * (Math.PI * 0.5);
+          for (let i = 0; i < bands; i++) {
+            const y0 = ys[i];
+            const h = bandH + 0.9;
+            const xF = (xFs[i] + xFs[i + 1]) * 0.5;
+            const cStart = (cStarts[i] + cStarts[i + 1]) * 0.5;
+            const rad = (cRads[i] + cRads[i + 1]) * 0.5;
+            const srcY = y0 * syScale;
+            const srcH = Math.min(srcCanvas ? srcCanvas.height - srcY : h, h * syScale);
 
-              const dx0 = curveStart + curlRadius * Math.sin(th0);
-              const dx1 = curveStart + curlRadius * Math.sin(th1);
-              const dw = Math.max(0.6, dx1 - dx0);
-
-              const srcX0 = curveStart + arcSpan * t0;
-              const srcX1 = Math.min(pageW, curveStart + arcSpan * t1);
-              const sw = Math.max(0.5, srcX1 - srcX0);
-
-              // Subtle paper lift near the fold crest
-              const lift = Math.sin(th0) * curlRadius * 0.055;
+            // Flat front band
+            if (cStart > 0.5) {
               if (hasSrc) {
                 cCtx.drawImage(
                   srcCanvas,
-                  srcX0 * sxScale, 0, sw * sxScale, srcCanvas.height,
-                  dx0, -lift * 0.35, dw + 0.4, pageH + lift * 0.7
+                  0, srcY, cStart * sxScale, srcH,
+                  0, y0, cStart + 0.5, h
                 );
               } else {
-                cCtx.fillStyle = '#fafafa';
-                cCtx.fillRect(dx0, 0, dw + 0.4, pageH);
+                cCtx.fillStyle = '#ffffff';
+                cCtx.fillRect(0, y0, cStart + 0.5, h);
               }
             }
 
-            // Cylindrical bend shading on the curved front paper
-            const bendGrad = sCtx.createLinearGradient(curveStart, 0, xF, 0);
-            bendGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-            bendGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.05)');
-            bendGrad.addColorStop(0.88, 'rgba(0, 0, 0, 0.16)');
-            bendGrad.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
-            sCtx.fillStyle = bendGrad;
-            sCtx.fillRect(curveStart, 0, xF - curveStart, pageH);
+            // Curved bent front zone (text foreshortens & bends realistically into the diagonal fold!)
+            if (rad > 0.8 && xF > cStart + 0.5) {
+              const slices = 10;
+              const arcSpan = Math.min(pageW - cStart, rad * (Math.PI * 0.5));
+              for (let s = 0; s < slices; s++) {
+                const t0 = s / slices;
+                const t1 = (s + 1) / slices;
+                const th0 = t0 * (Math.PI * 0.5);
+                const th1 = t1 * (Math.PI * 0.5);
+                const dx0 = cStart + rad * Math.sin(th0);
+                const dx1 = cStart + rad * Math.sin(th1);
+                const dw = Math.max(0.6, dx1 - dx0);
+                const srcX0 = cStart + arcSpan * t0;
+                const srcX1 = Math.min(pageW, cStart + arcSpan * t1);
+                const sw = Math.max(0.5, srcX1 - srcX0);
+                if (hasSrc) {
+                  cCtx.drawImage(
+                    srcCanvas,
+                    srcX0 * sxScale, srcY, sw * sxScale, srcH,
+                    dx0, y0, dw + 0.5, h
+                  );
+                } else {
+                  cCtx.fillStyle = '#fafafa';
+                  cCtx.fillRect(dx0, y0, dw + 0.5, h);
+                }
+              }
+
+              // Subtle cylindrical bend shadow on front paper
+              const bendGrad = sCtx.createLinearGradient(cStart, y0, xF, y0);
+              bendGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+              bendGrad.addColorStop(0.6, 'rgba(0, 0, 0, 0.06)');
+              bendGrad.addColorStop(1, 'rgba(0, 0, 0, 0.22)');
+              sCtx.fillStyle = bendGrad;
+              sCtx.fillRect(cStart, y0, Math.max(1, xF - cStart), h);
+            }
+          }
+          cCtx.restore();
+
+          // 2. Smooth Continuous Curled Back-of-Page Flap [xTip(y) .. xF(y)]
+          let hasAnyFlap = false;
+          for (let i = 0; i <= bands; i++) {
+            if (xFs[i] - xTips[i] > 1.5) { hasAnyFlap = true; break; }
           }
 
-          // 3. Curled Back-of-Page Flap [xTip .. xF] with faint mirrored bleed-through of folded text
-          if (flapWidth > 1.5) {
-            // Soft shadow cast leftward by the lifted back-flap onto the flat page
-            const leftShadowW = Math.min(xTip, 18 + curlRadius * 0.65);
-            if (leftShadowW > 1) {
-              const lsGrad = sCtx.createLinearGradient(xTip - leftShadowW, 0, xTip, 0);
-              lsGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-              lsGrad.addColorStop(0.6, 'rgba(0, 0, 0, 0.08)');
-              lsGrad.addColorStop(1, 'rgba(0, 0, 0, 0.22)');
-              sCtx.fillStyle = lsGrad;
-              sCtx.fillRect(xTip - leftShadowW, 0, leftShadowW, pageH);
+          if (hasAnyFlap) {
+            // 2a. Leftward drop shadow cast by the curled flap onto the flat left page
+            for (let i = 0; i < bands; i++) {
+              const xTip = (xTips[i] + xTips[i + 1]) * 0.5;
+              const rad = (cRads[i] + cRads[i + 1]) * 0.5;
+              const fw = ((xFs[i] + xFs[i + 1]) * 0.5) - xTip;
+              if (fw <= 1.5) continue;
+              const leftShadowW = Math.min(xTip, 16 + rad * 0.6);
+              if (leftShadowW > 1) {
+                const lsGrad = sCtx.createLinearGradient(xTip - leftShadowW, ys[i], xTip, ys[i]);
+                lsGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+                lsGrad.addColorStop(0.6, 'rgba(0, 0, 0, 0.08)');
+                lsGrad.addColorStop(1, 'rgba(0, 0, 0, 0.22)');
+                sCtx.fillStyle = lsGrad;
+                sCtx.fillRect(xTip - leftShadowW, ys[i], leftShadowW + 0.5, bandH + 0.9);
+              }
             }
 
-            // Opaque warm-white paper back surface (adapts to all 30 reading modes via CSS filter)
+            // 2b. Smooth polygonal back-of-paper surface + mirrored ghost bleed-through
             cCtx.save();
             cCtx.beginPath();
-            cCtx.rect(xTip, 0, flapWidth, pageH);
+            cCtx.moveTo(xTips[0], ys[0]);
+            for (let i = 1; i <= bands; i++) cCtx.lineTo(xTips[i], ys[i]);
+            for (let i = bands; i >= 0; i--) cCtx.lineTo(xFs[i], ys[i]);
+            cCtx.closePath();
             cCtx.clip();
 
-            const paperGrad = cCtx.createLinearGradient(xTip, 0, xF, 0);
-            paperGrad.addColorStop(0, '#f3f1ec');
-            paperGrad.addColorStop(0.35, '#faf9f6');
-            paperGrad.addColorStop(0.78, '#ffffff');
-            paperGrad.addColorStop(1, '#e8e5de');
-            cCtx.fillStyle = paperGrad;
-            cCtx.fillRect(xTip, 0, flapWidth, pageH);
+            for (let i = 0; i < bands; i++) {
+              const y0 = ys[i];
+              const h = bandH + 1.0;
+              const xTip = Math.min(xTips[i], xTips[i + 1]) - 1;
+              const xF = Math.max(xFs[i], xFs[i + 1]) + 1;
+              const fw = Math.max(1, xF - xTip);
 
-            // Subtle mirrored ghost bleed-through of the folded portion of the page
-            if (hasSrc) {
-              const sampleStart = Math.min(pageW - 1, xF);
-              const sampleW = Math.max(1, Math.min(pageW - sampleStart, flapWidth * 1.15));
-              cCtx.save();
-              cCtx.globalAlpha = 0.20;
-              cCtx.translate(xF, 0);
-              cCtx.scale(-1, 1);
-              cCtx.drawImage(
-                srcCanvas,
-                sampleStart * sxScale, 0, sampleW * sxScale, srcCanvas.height,
-                0, 0, flapWidth, pageH
-              );
-              cCtx.restore();
+              const paperGrad = cCtx.createLinearGradient(xTip, y0, xF, y0);
+              paperGrad.addColorStop(0, '#f2f0ea');
+              paperGrad.addColorStop(0.35, '#faf9f5');
+              paperGrad.addColorStop(0.78, '#ffffff');
+              paperGrad.addColorStop(1, '#e7e4dc');
+              cCtx.fillStyle = paperGrad;
+              cCtx.fillRect(xTip, y0, fw, h);
+
+              if (hasSrc) {
+                const srcY = y0 * syScale;
+                const srcH = Math.min(srcCanvas.height - srcY, h * syScale);
+                const sampleStart = Math.min(pageW - 1, Math.max(0, xF));
+                const sampleW = Math.max(1, Math.min(pageW - sampleStart, fw * 1.15));
+                cCtx.save();
+                cCtx.globalAlpha = 0.19;
+                cCtx.translate(xF, 0);
+                cCtx.scale(-1, 1);
+                cCtx.drawImage(
+                  srcCanvas,
+                  sampleStart * sxScale, srcY, sampleW * sxScale, srcH,
+                  0, y0, fw, h
+                );
+                cCtx.restore();
+              }
             }
             cCtx.restore();
 
-            // Silky cylindrical highlight & crease lighting on the back-of-page flap
-            const flapShade = sCtx.createLinearGradient(xTip, 0, xF, 0);
-            flapShade.addColorStop(0, 'rgba(0, 0, 0, 0.14)');
-            flapShade.addColorStop(0.06, 'rgba(255, 255, 255, 0.08)');
-            flapShade.addColorStop(0.45, 'rgba(255, 255, 255, 0.26)');
-            flapShade.addColorStop(0.75, 'rgba(0, 0, 0, 0.04)');
-            flapShade.addColorStop(0.94, 'rgba(0, 0, 0, 0.18)');
-            flapShade.addColorStop(1, 'rgba(0, 0, 0, 0.30)');
-            sCtx.fillStyle = flapShade;
-            sCtx.fillRect(xTip, 0, flapWidth, pageH);
+            // 2c. Silky cylindrical highlight & crease lighting clipped to the smooth back-flap polygon
+            sCtx.save();
+            sCtx.beginPath();
+            sCtx.moveTo(xTips[0], ys[0]);
+            for (let i = 1; i <= bands; i++) sCtx.lineTo(xTips[i], ys[i]);
+            for (let i = bands; i >= 0; i--) sCtx.lineTo(xFs[i], ys[i]);
+            sCtx.closePath();
+            sCtx.clip();
 
-            // Crisp paper edge hairline at xTip
-            sCtx.fillStyle = 'rgba(0, 0, 0, 0.16)';
-            sCtx.fillRect(xTip, 0, 1, pageH);
+            for (let i = 0; i < bands; i++) {
+              const y0 = ys[i];
+              const h = bandH + 1.0;
+              const xTip = (xTips[i] + xTips[i + 1]) * 0.5;
+              const xF = (xFs[i] + xFs[i + 1]) * 0.5;
+              if (xF - xTip <= 1) continue;
+              const flapShade = sCtx.createLinearGradient(xTip, y0, xF, y0);
+              flapShade.addColorStop(0, 'rgba(0, 0, 0, 0.14)');
+              flapShade.addColorStop(0.08, 'rgba(255, 255, 255, 0.08)');
+              flapShade.addColorStop(0.45, 'rgba(255, 255, 255, 0.28)');
+              flapShade.addColorStop(0.75, 'rgba(0, 0, 0, 0.04)');
+              flapShade.addColorStop(0.94, 'rgba(0, 0, 0, 0.18)');
+              flapShade.addColorStop(1, 'rgba(0, 0, 0, 0.30)');
+              sCtx.fillStyle = flapShade;
+              sCtx.fillRect(xTip - 2, y0, (xF - xTip) + 4, h);
+            }
+            sCtx.restore();
+
+            // 2d. Crisp curved paper-edge hairline along xTip(y)
+            sCtx.save();
+            sCtx.beginPath();
+            sCtx.moveTo(xTips[0], ys[0]);
+            for (let i = 1; i <= bands; i++) sCtx.lineTo(xTips[i], ys[i]);
+            sCtx.strokeStyle = 'rgba(0, 0, 0, 0.18)';
+            sCtx.lineWidth = 1;
+            sCtx.stroke();
+            sCtx.restore();
           }
 
-          // 4. Realistic Cast Shadow onto the Revealed Next Page underneath [xF .. xF + shadowW]
-          const castShadowW = Math.min(pageW - xF, 22 + curlRadius * 1.55);
-          if (castShadowW > 1) {
-            const csGrad = sCtx.createLinearGradient(xF, 0, xF + castShadowW, 0);
+          // 3. Smooth Curved Cast Shadow onto Revealed Next Page underneath [xF(y) .. xF(y) + shadowW(y)]
+          sCtx.save();
+          sCtx.beginPath();
+          sCtx.moveTo(xFs[0], ys[0]);
+          for (let i = 1; i <= bands; i++) sCtx.lineTo(xFs[i], ys[i]);
+          for (let i = bands; i >= 0; i--) sCtx.lineTo(Math.min(pageW, xFs[i] + sWidths[i]), ys[i]);
+          sCtx.closePath();
+          sCtx.clip();
+
+          for (let i = 0; i < bands; i++) {
+            const y0 = ys[i];
+            const xF = (xFs[i] + xFs[i + 1]) * 0.5;
+            const sw = (sWidths[i] + sWidths[i + 1]) * 0.5;
+            if (sw <= 1) continue;
+            const csGrad = sCtx.createLinearGradient(xF, y0, xF + sw, y0);
             csGrad.addColorStop(0, 'rgba(0, 0, 0, 0.36)');
-            csGrad.addColorStop(0.22, 'rgba(0, 0, 0, 0.19)');
-            csGrad.addColorStop(0.60, 'rgba(0, 0, 0, 0.06)');
+            csGrad.addColorStop(0.24, 'rgba(0, 0, 0, 0.18)');
+            csGrad.addColorStop(0.62, 'rgba(0, 0, 0, 0.05)');
             csGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
             sCtx.fillStyle = csGrad;
-            sCtx.fillRect(xF, 0, castShadowW, pageH);
+            sCtx.fillRect(xF - 1, y0, sw + 2, bandH + 1.0);
           }
+          sCtx.restore();
         }
 
         function finishFlip(commit, flashTarget = false) {
@@ -3698,7 +3833,6 @@
 
           const step = now => {
             const t = Math.min(1, (now - startT) / dur);
-            // Smooth physical ease-out cubic
             const eased = 1 - Math.pow(1 - t, 3);
             progress = startP + (targetP - startP) * eased;
             drawCurlFrame(progress);
@@ -3719,10 +3853,11 @@
             finishFlip(false);
           }
           const dir = clamped > state.currentPage ? 'next' : 'prev';
-          if (!setupFlipStage(dir, state.currentPage, clamped)) return;
+          // Natural thumb grip slightly below center for organic curved button flips
+          if (!setupFlipStage(dir, state.currentPage, clamped, 0.68)) return;
           progress = 0.02;
           drawCurlFrame(progress);
-          animateFlipTo(1, 390, true, flash);
+          animateFlipTo(1, 410, true, flash);
         };
 
         function isBlockedByOtherMode(targetEl) {
@@ -3763,13 +3898,11 @@
 
           if (!dragLocked) {
             if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-            // If mostly vertical movement, let native vertical scroll work cleanly
             if (Math.abs(dy) > Math.abs(dx) * 0.92) {
               pointerActive = false;
               return;
             }
             const wantDir = dx < 0 ? 'next' : 'prev';
-            // When zoomed wider than screen, allow panning inside the page unless at the edge or swiping from screen edge
             if (startMaxScrollLeft > 10) {
               const stageRect = el.viewerStage.getBoundingClientRect();
               const edgeMargin = 46;
@@ -3791,7 +3924,11 @@
               return;
             }
 
-            if (!setupFlipStage(wantDir, state.currentPage, targetNum)) {
+            const curW = getWrapper(state.currentPage);
+            const curRect = curW ? curW.getBoundingClientRect() : el.viewerStage.getBoundingClientRect();
+            const initGrab = (startY - curRect.top) / Math.max(1, curRect.height);
+
+            if (!setupFlipStage(wantDir, state.currentPage, targetNum, initGrab)) {
               pointerActive = false;
               return;
             }
@@ -3804,6 +3941,9 @@
             const effectiveSpan = Math.max(140, pageW * 0.84);
             const rawProgress = flipDir === 'next' ? (-dx / effectiveSpan) : (dx / effectiveSpan);
             progress = Math.max(0.005, Math.min(0.995, rawProgress));
+            // Gently follow live vertical finger movement for ultra-organic corner/edge feel
+            const liveRatio = Math.max(0.02, Math.min(0.98, (clientY - pageTopViewport) / Math.max(1, pageH)));
+            grabYRatio = grabYRatio * 0.78 + liveRatio * 0.22;
             if (!drawRafId) {
               drawRafId = requestAnimationFrame(() => {
                 drawRafId = 0;
@@ -3821,7 +3961,7 @@
           const flickCommit = flipDir === 'next' ? (velocityX < -0.38) : (velocityX > 0.38);
           const shouldCommit = progress >= 0.24 || (flickCommit && progress > 0.05);
           if (shouldCommit) {
-            const remMs = Math.max(130, Math.min(340, (1 - progress) * 380));
+            const remMs = Math.max(130, Math.min(360, (1 - progress) * 400));
             animateFlipTo(1, remMs, true, false);
           } else {
             const remMs = Math.max(110, Math.min(260, progress * 320));
@@ -3829,7 +3969,6 @@
           }
         }
 
-        // Touch Events (iPhone & iPad Safari / PWA)
         el.viewerStage.addEventListener('touchstart', e => {
           if (e.touches.length !== 1) {
             if (isDragging && isFlipping) finishFlip(false);
@@ -3854,7 +3993,6 @@
           pointerActive = false;
         }, { passive: true });
 
-        // Mouse Drag Support (iPad Trackpad & Desktop)
         el.viewerStage.addEventListener('mousedown', e => {
           if (e.button !== 0) return;
           handleStart(e.clientX, e.clientY, e.target);
@@ -9153,6 +9291,24 @@
             if (pill) { pill.classList.add('hidden'); pill.classList.remove('flex'); }
             if (qc) qc.classList.add('hidden');
           }
+        });
+      }
+
+      const btnQuadVoice = document.getElementById('btn-quad-voice');
+      if (btnQuadVoice) {
+        btnQuadVoice.addEventListener('click', () => {
+          if (btnQuadBack) btnQuadBack.click();
+          const liveFab = document.getElementById('btn-live-talk-fab');
+          if (liveFab) liveFab.click();
+        });
+      }
+
+      const btnQuadExitFs = document.getElementById('btn-quad-exit-fs');
+      if (btnQuadExitFs) {
+        btnQuadExitFs.addEventListener('click', () => {
+          if (btnQuadBack) btnQuadBack.click();
+          const fsExit = document.getElementById('fs-btn-exit');
+          if (fsExit) fsExit.click();
         });
       }
     })();
